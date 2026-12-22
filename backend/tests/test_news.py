@@ -79,7 +79,7 @@ async def test_fetch_failure_reports_not_ok_instead_of_raising(monkeypatch):
         async def __aexit__(self, *a): return False
         async def get(self, *a, **k): raise RuntimeError("network down")
 
-    monkeypatch.setattr(news.httpx, "AsyncClient", lambda **k: Boom())
+    monkeypatch.setattr(news, "espn_client", lambda **k: Boom())
     feed = await news.fetch_news("nfl")
     assert feed.ok is False
     assert feed.items == []
@@ -104,6 +104,6 @@ async def test_items_are_sorted_newest_first(monkeypatch):
                 def json(self): return payload
             return R()
 
-    monkeypatch.setattr(news.httpx, "AsyncClient", lambda **k: Stub())
+    monkeypatch.setattr(news, "espn_client", lambda **k: Stub())
     feed = await news.fetch_news("nfl")
     assert [i.id for i in feed.items] == ["2", "3", "1"]

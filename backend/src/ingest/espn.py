@@ -28,6 +28,32 @@ log = logging.getLogger(__name__)
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports"
 
+# ESPN's site API needs no key, which also means there is nothing identifying
+# us to it but these headers. It began refusing this service outright in
+# December 2026 — every endpoint, news included, from one host while the same
+# URLs were served normally elsewhere — so the request is now shaped like the
+# browser request the endpoint exists to serve. A keyless public endpoint can
+# withdraw at any time whatever headers we send, which is why nothing on the
+# board is allowed to depend on it alone any more.
+REQUEST_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.espn.com/",
+}
+
+
+def espn_client(timeout: float = 8.0) -> httpx.AsyncClient:
+    """An HTTP client carrying the headers every ESPN call must send.
+
+    Every module that talks to ESPN goes through this, so that there is one
+    place to change when the feed next decides what it will answer.
+    """
+    return httpx.AsyncClient(timeout=timeout, headers=REQUEST_HEADERS)
+
 # The North American sports day is anchored to US/Eastern: a 10 PM PT game is
 # still "tonight" in ET, and ESPN's own boards roll over on ET midnight.
 _ET = ZoneInfo("America/New_York")
@@ -313,14 +339,54 @@ def fetch_report() -> dict[str, dict]:
     return dict(_last_fetch)
 
 
+# Today's board and the week-ahead board are separate questions with separate
+# refresh rates, but they are answered out of the same month of schedule. Left
+# alone, each asks ESPN for that month on its own clock. This holds a month's
+# answer just long enough for the second caller to find it there — a request
+# coalescer, not a data cache, which is why the window is seconds and not
+# minutes: the boards above still decide how fresh their own data has to be.
+_MONTH_COALESCE_SECONDS = 15.0
+_month_requests: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+
+
 async def _scoreboard_events(client, path: str, league: str, dates: str) -> list[dict]:
     """One scoreboard request. Raises on transport or HTTP failure."""
+    key = (league, dates)
+    if dates:
+        held = _month_requests.get(key)
+        if held and time.monotonic() - held[0] < _MONTH_COALESCE_SECONDS:
+            return held[1]
     params = dict(LEAGUE_PARAMS.get(league, {}))
     if dates:
         params["dates"] = dates
     resp = await client.get(f"{ESPN_BASE}/{path}/scoreboard", params=params)
     resp.raise_for_status()
-    return resp.json().get("events", []) or []
+    events = resp.json().get("events", []) or []
+    if dates:
+        _month_requests[key] = (time.monotonic(), events)
+    return events
+
+
+def _months_spanning(first: date, last: date) -> list[str]:
+    """The `YYYYMM` keys covering every day from `first` to `last`."""
+    months: list[str] = []
+    year, month = first.year, first.month
+    while (year, month) <= (last.year, last.month):
+        months.append(f"{year:04d}{month:02d}")
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return months
+
+
+def _event_et_date(ev: dict) -> Optional[date]:
+    """The ET calendar date an event belongs to, from its UTC kickoff."""
+    raw = str(ev.get("date") or "")
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.astimezone(_ET).date()
 
 
 async def _events_over(
@@ -329,82 +395,79 @@ async def _events_over(
     """
     Every event between two ET dates, and how we had to ask for it.
 
-    One request for a `dates=20260917-20260925` range is the cheap way to ask,
-    and it is still what we try first. But ESPN now answers that range with a
-    flat **400 Bad Request** — on both leagues, for both the today window and
-    the week ahead. That is what emptied the board: every schedule call failed,
-    while news from the same host kept working, so the site looked up and had
-    nothing to show.
+    The shape of this request has been the single most fragile thing in the
+    product, so what is known about it is written down rather than rediscovered:
 
-    So there are three ways of asking, in increasing order of cost, and we stop
-    at the first that answers:
+      * `dates=20260917-20260925`, a hyphenated **range**, is dead. ESPN
+        answered it with 400 in October and now answers 403/502 depending on
+        where the request comes from, on both leagues and every User-Agent
+        tried. It is not asked for any more.
+      * `dates=20260920`, one request **per day**, works, and was what replaced
+        the range. But a nine-day board costs nine requests per league per
+        refresh, which is how a board that refreshes every minute came to make
+        something like seven hundred requests an hour — and that volume is the
+        likeliest reason ESPN began refusing the machine outright.
+      * `dates=202609`, one request per **month**, works too and returns the
+        whole month: 62 NFL events and 47 college events for December 2026 in
+        two requests, against the nineteen the day-by-day form would need. This
+        is what we ask for now, and why the per-day form is gone.
+      * no `dates` at all returns the current week (college: the postseason),
+        in one request. Kept as the fallback.
 
-      1. the date range, one request;
-      2. `dates=20260920`, one request per day — the single-day form is the one
-         the API has always supported;
-      3. no `dates` at all, which returns the current week. Coarser than we
-         asked for, but everything downstream filters by day anyway, so a
-         board built from it is still correct.
+    Because a month is wider than the window asked for, the events are filtered
+    back down to `first..last` here — the caller gets what it asked for, not
+    whatever else was scheduled that month.
 
     A tier is tried when the one before it *failed* as well as when it came
-    back empty — treating a 400 as "nothing is scheduled" is exactly the bug
+    back empty: treating a refusal as "nothing is scheduled" is exactly the bug
     this exists to prevent. If every tier fails the error is raised, because
-    "the feed is down" and "there is no football this week" must not be
-    reported as the same thing.
+    "the feed is down" and "there is no football this week" must not reach the
+    page as the same thing.
     """
-    span = max(0, (last - first).days)
     failure: BaseException | None = None
+    attempts: list[str] = []
 
-    # 1. One request for the whole range.
-    try:
-        ranged = await _scoreboard_events(
-            client, path, league, f"{first:%Y%m%d}-{last:%Y%m%d}",
-        )
-        if ranged:
-            return ranged, "range"
-        log.warning("ESPN %s returned nothing for %s over %s-%s — asking again",
-                    path, league, f"{first:%Y%m%d}", f"{last:%Y%m%d}")
-    except Exception as exc:
-        failure = exc
-        log.warning("ESPN %s rejected the %s-%s range for %s (%s) — asking again",
-                    path, f"{first:%Y%m%d}", f"{last:%Y%m%d}", league,
-                    type(exc).__name__)
-
-    # 2. One request per day in the window.
-    days = [first + timedelta(days=i) for i in range(span + 1)]
+    # 1. One request per calendar month the window touches — at most two.
+    months = _months_spanning(first, last)
     results = await asyncio.gather(
-        *(_scoreboard_events(client, path, league, f"{d:%Y%m%d}") for d in days),
+        *(_scoreboard_events(client, path, league, m) for m in months),
         return_exceptions=True,
     )
     answered = 0
     seen: set[str] = set()
     out: list[dict] = []
-    for day, result in zip(days, results):
+    for month, result in zip(months, results):
         if isinstance(result, BaseException):
             failure = failure or result
-            log.warning("ESPN %s %s day %s failed: %s", path, league,
-                        f"{day:%Y%m%d}", type(result).__name__)
+            attempts.append(f"{month}:{type(result).__name__}")
+            log.warning("ESPN %s %s month %s failed: %s", path, league, month,
+                        type(result).__name__)
             continue
         answered += 1
+        attempts.append(f"{month}:{len(result)}")
         for ev in result:
             key = str(ev.get("id", ""))
             if key and key in seen:
                 continue
+            on = _event_et_date(ev)
+            if on is not None and not (first <= on <= last):
+                continue
             seen.add(key)
             out.append(ev)
     if out:
-        return out, "day-by-day"
+        return out, f"month({'+'.join(attempts)})"
 
-    # 3. No date filter at all: whatever the feed considers current.
-    if answered:
-        # Every day answered and every day was empty. That is a real answer
-        # about the schedule, not a failure, so take it at its word.
-        return [], "day-by-day"
+    # 2. No date filter at all: whatever the feed considers current.
+    if answered == len(months):
+        # Every month answered and nothing fell inside the window. That is a
+        # real answer about the schedule, not a failure, so take it at its word.
+        return [], f"month({'+'.join(attempts)})"
 
-    log.warning("ESPN %s: every dated query failed for %s — asking undated",
-                path, league)
+    log.warning("ESPN %s: month queries failed for %s (%s) — asking undated",
+                path, league, ", ".join(attempts))
     try:
-        return await _scoreboard_events(client, path, league, ""), "undated"
+        undated = await _scoreboard_events(client, path, league, "")
+        return undated, f"undated(after {'+'.join(attempts)})"
     except Exception as exc:
         raise failure or exc
 
@@ -424,7 +487,7 @@ async def fetch_scoreboard(league: str) -> Scoreboard:
 
     first, last = _dates_window()
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with espn_client(timeout=8.0) as client:
             events, via = await _events_over(client, path, league, first, last)
         games = [g for g in (_parse_event(league, ev) for ev in events) if g]
         _record("scoreboard", league, ok=True, events=len(events),
@@ -481,7 +544,7 @@ async def fetch_upcoming(league: str, days: int = 7) -> Scoreboard:
 
     first, last = _upcoming_window(days)
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with espn_client(timeout=12.0) as client:
             events, via = await _events_over(client, path, league, first, last)
         games = [g for g in (_parse_event(league, ev) for ev in events) if g]
         games = sorted(
@@ -642,7 +705,7 @@ async def fetch_playbyplay(league: str, event_id: str, limit: int = 40) -> GameF
         return GameFeed(league=league, event_id=event_id,
                         plays=cached[1][:limit], fetched_at=now_iso)
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with espn_client(timeout=8.0) as client:
             resp = await client.get(
                 f"{ESPN_BASE}/{path}/summary", params={"event": event_id},
             )

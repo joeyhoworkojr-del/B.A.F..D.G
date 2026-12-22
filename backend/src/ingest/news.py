@@ -20,9 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
-import httpx
-
-from .espn import ESPN_BASE, LEAGUE_PATHS
+from .espn import ESPN_BASE, LEAGUE_PATHS, espn_client
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +143,7 @@ async def fetch_news(league: str, limit: int = 30) -> NewsFeed:
         return NewsFeed(league=league, items=cached[1][:limit], fetched_at=now_iso)
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with espn_client(timeout=8.0) as client:
             resp = await client.get(f"{ESPN_BASE}/{path}/news", params={"limit": 50})
             resp.raise_for_status()
             data = resp.json()
