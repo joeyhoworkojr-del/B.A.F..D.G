@@ -472,6 +472,35 @@ async def _events_over(
         raise failure or exc
 
 
+# What the board says it is showing when ESPN could not be read and the
+# standby answered instead. It names the source and the limitation in the same
+# breath, because a board with no clock on it must not look like a live one.
+STANDBY_SOURCE = "nflverse schedule — ESPN unreachable, no live clock"
+
+
+async def _standby_games(league: str, first: date, last: date) -> tuple[list, str]:
+    """The NFL board from nflverse when ESPN will not answer.
+
+    A fallback that can itself raise is not a fallback: this runs only when
+    something has already failed, so anything it throws is swallowed and
+    reported as no standby rather than replacing one broken board with an
+    exception. College has no equivalent source here and gets none.
+    """
+    if league != "nfl":
+        return [], "no standby source for this league"
+    try:
+        from . import nfl_schedule
+
+        games, note = await nfl_schedule.fetch_window(first, last)
+        if games:
+            log.warning("ESPN unreachable for nfl — serving %d games from the "
+                        "nflverse schedule instead", len(games))
+        return games, note
+    except Exception as exc:                              # pragma: no cover
+        log.error("nflverse standby failed as well: %s", exc)
+        return [], f"standby failed: {type(exc).__name__}"
+
+
 async def fetch_scoreboard(league: str) -> Scoreboard:
     """Fetch today's games for a league. Never raises — ok=False on failure."""
     league = league.lower()
@@ -502,6 +531,14 @@ async def fetch_scoreboard(league: str) -> Scoreboard:
     except Exception as exc:
         log.error("ESPN scoreboard fetch failed for %s: %s", league, exc)
         _record("scoreboard", league, ok=False, error=f"{type(exc).__name__}: {exc}"[:200])
+        standby, note = await _standby_games(league, first, last)
+        if standby:
+            _record("scoreboard", league, ok=True, events=len(standby),
+                    parsed=len(standby), via=f"nflverse standby ({note})",
+                    error=f"ESPN: {type(exc).__name__}"[:200])
+            _cache[league] = (time.monotonic(), standby)
+            return Scoreboard(league=league, games=standby, fetched_at=now_iso,
+                              source=STANDBY_SOURCE)
         return Scoreboard(league=league, ok=False, fetched_at=now_iso,
                           source="ESPN (temporarily unreachable)")
 
@@ -563,6 +600,15 @@ async def fetch_upcoming(league: str, days: int = 7) -> Scoreboard:
     except Exception as exc:
         log.error("ESPN upcoming fetch failed for %s: %s", league, exc)
         _record("upcoming", league, ok=False, error=f"{type(exc).__name__}: {exc}"[:200])
+        standby, note = await _standby_games(league, first, last)
+        standby = [g for g in standby if g.state == "pre"]
+        if standby:
+            _record("upcoming", league, ok=True, events=len(standby),
+                    parsed=len(standby), via=f"nflverse standby ({note})",
+                    error=f"ESPN: {type(exc).__name__}"[:200])
+            _upcoming_cache[key] = (time.monotonic(), standby)
+            return Scoreboard(league=league, games=standby, fetched_at=now_iso,
+                              source=STANDBY_SOURCE)
         return Scoreboard(league=league, ok=False, fetched_at=now_iso,
                           source="ESPN (temporarily unreachable)")
 
