@@ -118,11 +118,15 @@ class PropsOut(BaseModel):
     requires: list[str] = Field(default_factory=list)
 
 
+# These name the variable the code actually reads. They used to name
+# PROPS_PROVIDER and PROPS_API_KEY, which nothing has ever read — anyone who
+# followed this page would have set two variables that do nothing and
+# concluded the feature was broken.
 PROPS_REQUIREMENTS = [
     "A source of posted player-prop lines. The keyless feeds behind the rest "
     "of the site publish game markets only, not player markets.",
-    "That source configured as PROPS_PROVIDER, with any credential it needs "
-    "supplied as PROPS_API_KEY.",
+    "The Odds API key supplied as ODDS_API_KEY — on Fly, "
+    "`fly secrets set ODDS_API_KEY=... --app statedge-api`.",
 ]
 
 
