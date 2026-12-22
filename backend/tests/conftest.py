@@ -25,13 +25,18 @@ def _clear_live_caches():
     starve later mocked tests — clear between tests for determinism.
     """
     from src.api import cache as response_cache
-    from src.ingest import espn, polymarket, weather
+    from src.ingest import espn, nfl_schedule, polymarket, weather
 
     from src.track import ledger, ratings
 
     weather._weather_cache.clear()
     espn._cache.clear()
     espn._upcoming_cache.clear()
+    # A month of schedule is held for a few seconds so that today's board and
+    # the week-ahead board do not each fetch it. A test supplying its own feed
+    # must not be answered out of the previous test's.
+    espn._month_requests.clear()
+    nfl_schedule.reset_cache()
     polymarket._cache.clear()
     # Board and slate responses are cached for a few seconds in production.
     # A test that calls the same endpoint twice with different mocked feeds is
@@ -43,5 +48,6 @@ def _clear_live_caches():
     weather._weather_cache.clear()
     espn._cache.clear()
     espn._upcoming_cache.clear()
+    espn._month_requests.clear()
     polymarket._cache.clear()
     response_cache.clear()

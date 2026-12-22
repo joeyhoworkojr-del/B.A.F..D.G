@@ -21,9 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
-import httpx
-
-from .espn import ESPN_BASE, LEAGUE_PATHS
+from .espn import ESPN_BASE, LEAGUE_PATHS, espn_client
 
 log = logging.getLogger(__name__)
 
@@ -295,7 +293,7 @@ async def fetch_player_pool(league: str, event_id: str) -> PlayerPool:
         return pool
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with espn_client(timeout=8.0) as client:
             resp = await client.get(f"{ESPN_BASE}/{path}/summary", params={"event": event_id})
             resp.raise_for_status()
             pool = parse_pool(league, event_id, resp.json())
