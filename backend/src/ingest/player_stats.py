@@ -3,9 +3,17 @@ Per-player season usage from ESPN's keyless game summary.
 
 The summary endpoint already backs play-by-play, and it also carries a
 `leaders` block: for each team, the season's leading passer, rusher and
-receiver with their per-game averages. That is enough to build a usage profile
-for the players who actually matter to a prop line, in one request per game,
-with no credentials.
+receiver. That is enough to build a usage profile for the players who actually
+matter to a prop line, in one request per game, with no credentials.
+
+Those are **season totals**, not per-game averages. This module read them as
+averages for a season, which is how a passing-yards projection for a single
+game came to read 3,660: Josh Allen's season total, carried through untouched
+because the games-played field it tried to divide by is not in this payload.
+Nothing downstream could catch it, because a projection has no idea what scale
+its input arrived on. So the division now happens here, against a games count
+taken from the team's win-loss record, and a player whose games cannot be
+established is dropped rather than published at season scale.
 
 Parsing is deliberately forgiving. ESPN publishes several shapes for the same
 field depending on sport and season state, and this module can never raise —
@@ -113,16 +121,56 @@ def _stat_map(entry: dict) -> dict[str, float]:
     return out
 
 
-def _per_game(total: Optional[float], games: int) -> Optional[float]:
-    """ESPN mixes season totals and per-game averages; normalise to per game."""
-    if total is None:
+def _rate(total: Optional[float], games: int) -> Optional[float]:
+    """A season total as a per-game rate.
+
+    There is deliberately no fallback. Returning the undivided total when the
+    games count is missing is what published a 3,660-yard passing projection
+    for a single game, and no caller can tell a total from a rate once it has
+    been handed one.
+    """
+    if total is None or games <= 0:
         return None
-    if games and total > games * 1.5:   # looks like a season total, not an average
-        return round(total / games, 2)
-    return round(total, 2)
+    return round(total / games, 2)
 
 
-def _usage(entry: dict, category: str, team_abbr: str) -> Optional[PlayerUsage]:
+# ESPN writes a leader's secondary stats into one string per category:
+#   passing   "267/416, 24 TD, 14 INT"      receiving  "60 REC, 4 TD"
+#   rushing   "290 CAR, 13 TD"
+# with the headline number alongside it in `mainStat` ({"value": "3,377",
+# "label": "YDS"}). None of it appears in a `statistics` array pregame, so
+# anything not read out of here — attempts, carries, receptions, touchdowns —
+# is simply absent from the usage profile.
+def _summary_stats(entry: dict) -> dict[str, float]:
+    out: dict[str, float] = {}
+    main = entry.get("mainStat") or {}
+    label = str(main.get("label") or "").strip().upper()
+    headline = _num(main.get("value"))
+    if label and headline is not None:
+        out[label] = headline
+
+    for token in str(entry.get("summary") or "").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        head = token.split()[0]
+        if "/" in head:                 # "267/416" — completions over attempts
+            made, _, attempts = head.partition("/")
+            for key, raw in (("CMP", made), ("ATT", attempts)):
+                value = _num(raw)
+                if value is not None:
+                    out.setdefault(key, value)
+            continue
+        parts = token.split()
+        if len(parts) >= 2:
+            value = _num(parts[0])
+            if value is not None:
+                out.setdefault(parts[-1].upper(), value)
+    return out
+
+
+def _usage(entry: dict, category: str, team_abbr: str,
+           team_games: int) -> Optional[PlayerUsage]:
     athlete = entry.get("athlete") or {}
     name = (athlete.get("displayName") or athlete.get("fullName") or "").strip()
     if not name:
@@ -131,8 +179,29 @@ def _usage(entry: dict, category: str, team_abbr: str) -> Optional[PlayerUsage]:
     if role is None:
         return None
 
-    stats = _stat_map(entry)
-    games = int(stats.get("gamesPlayed") or stats.get("GP") or 0)
+    named = _stat_map(entry)
+    short = _summary_stats(entry)
+
+    # A per-player games count is the right divisor when the payload carries
+    # one. It does not pregame — that absence is the whole bug — so the team's
+    # own games stand in, and a player with neither is dropped rather than
+    # published with a season total where a per-game number belongs.
+    own = int(named.get("gamesPlayed") or named.get("GP") or 0)
+    games = own or team_games
+    if games <= 0:
+        return None
+
+    def total(*keys) -> Optional[float]:
+        """The season total for a stat, by whichever name this payload used."""
+        for key in keys:
+            value = named.get(key)
+            if value is not None:
+                return value
+        for key in keys:
+            value = short.get(key)
+            if value is not None:
+                return value
+        return None
 
     usage = PlayerUsage(
         athlete_id=str(athlete.get("id") or name),
@@ -145,18 +214,21 @@ def _usage(entry: dict, category: str, team_abbr: str) -> Optional[PlayerUsage]:
     )
 
     if role == "passer":
-        usage.pass_attempts_pg = _per_game(stats.get("passingAttempts"), games)
-        usage.pass_yards_pg = _per_game(stats.get("passingYards") or stats.get("_headline"), games)
-        usage.pass_tds_pg = _per_game(stats.get("passingTouchdowns"), games)
+        usage.pass_attempts_pg = _rate(total("passingAttempts", "ATT"), games)
+        usage.pass_yards_pg = _rate(
+            total("passingYards", "YDS", "_headline"), games)
+        usage.pass_tds_pg = _rate(total("passingTouchdowns", "TD"), games)
     elif role == "rusher":
-        usage.carries_pg = _per_game(stats.get("rushingAttempts"), games)
-        usage.rush_yards_pg = _per_game(stats.get("rushingYards") or stats.get("_headline"), games)
-        usage.rush_tds_pg = _per_game(stats.get("rushingTouchdowns"), games)
+        usage.carries_pg = _rate(total("rushingAttempts", "CAR"), games)
+        usage.rush_yards_pg = _rate(
+            total("rushingYards", "YDS", "_headline"), games)
+        usage.rush_tds_pg = _rate(total("rushingTouchdowns", "TD"), games)
     else:
-        usage.targets_pg = _per_game(stats.get("receivingTargets"), games)
-        usage.receptions_pg = _per_game(stats.get("receptions"), games)
-        usage.rec_yards_pg = _per_game(stats.get("receivingYards") or stats.get("_headline"), games)
-        usage.rec_tds_pg = _per_game(stats.get("receivingTouchdowns"), games)
+        usage.targets_pg = _rate(total("receivingTargets", "TGTS"), games)
+        usage.receptions_pg = _rate(total("receptions", "REC"), games)
+        usage.rec_yards_pg = _rate(
+            total("receivingYards", "YDS", "_headline"), games)
+        usage.rec_tds_pg = _rate(total("receivingTouchdowns", "TD"), games)
 
     return usage
 
@@ -236,13 +308,49 @@ def _team_abbr(team: dict) -> str:
     return str(team.get("abbreviation") or team.get("shortDisplayName") or "").strip()
 
 
+def _games_from_record(competitor: dict) -> int:
+    """How many games a team has played, from its win-loss record.
+
+    ESPN's pregame payload carries no games-played figure for a player, but it
+    does carry the team's record ("11-3", occasionally "11-3-1"), and a season
+    total divided by the team's games is the per-game rate for anyone who
+    played the whole season.
+
+    It is an approximation in one direction: a player who missed games has his
+    rate divided by more games than he played, so his projection comes out low
+    rather than high. That is the safer error of the two, and it is reported as
+    an approximation rather than presented as his own game count.
+    """
+    records = competitor.get("record")
+    if isinstance(records, dict):
+        records = [records]
+    for entry in records or []:
+        if not isinstance(entry, dict):
+            continue
+        if (entry.get("type") or "total") != "total":
+            continue
+        parts = str(entry.get("summary") or entry.get("displayValue") or "").split("-")
+        played = 0
+        for part in parts[:3]:
+            value = _num(part)
+            if value is None:
+                return 0
+            played += int(value)
+        if played > 0:
+            return played
+    return 0
+
+
 def parse_pool(league: str, event_id: str, data: dict) -> PlayerPool:
     """Turn a summary payload into a player pool. Never raises."""
     pool = PlayerPool(league=league, event_id=event_id)
     try:
         competitors = ((data.get("header") or {}).get("competitions") or [{}])[0].get("competitors", [])
+        games_by_team: dict[str, int] = {}
         for c in competitors:
             abbr = _team_abbr(c.get("team") or {})
+            if abbr:
+                games_by_team[abbr] = _games_from_record(c)
             if (c.get("homeAway") or "") == "home":
                 pool.home_abbr = abbr
             elif (c.get("homeAway") or "") == "away":
@@ -251,10 +359,11 @@ def parse_pool(league: str, event_id: str, data: dict) -> PlayerPool:
         seen: set[tuple[str, str]] = set()
         for team_block in data.get("leaders", []) or []:
             abbr = _team_abbr(team_block.get("team") or {})
+            games = games_by_team.get(abbr, 0)
             for cat in team_block.get("leaders", []) or []:
                 category = (cat.get("name") or "").strip()
                 for entry in cat.get("leaders", []) or []:
-                    usage = _usage(entry, category, abbr)
+                    usage = _usage(entry, category, abbr, games)
                     if usage is None:
                         continue
                     key = (usage.athlete_id, usage.role)
@@ -427,8 +536,15 @@ async def enrich_with_nflverse(pool: PlayerPool) -> PlayerPool:
         if not data.ok:
             return pool
 
+        # The two feeds spell the same player differently — ESPN "James Cook
+        # III", nflverse "James Cook" — so comparing names as written put both
+        # on the board, two rush-yard props for one running back with different
+        # numbers on them. The surname-and-initial key is the one thing the
+        # feeds agree on.
+        from .prop_lines import normalise_name
+
         wanted = {a for a in (pool.home_abbr, pool.away_abbr) if a}
-        existing = {(p.name.lower(), p.role) for p in pool.players}
+        existing = {(normalise_name(p.name), p.role) for p in pool.players}
         added: list[PlayerUsage] = []
         for team in wanted:
             source_code = _ESPN_TO_NFLVERSE.get(team, team)
@@ -436,9 +552,10 @@ async def enrich_with_nflverse(pool: PlayerPool) -> PlayerPool:
                 usage = _usage_from_form(form)
                 if usage is None or usage.team_abbr not in wanted:
                     continue
-                if (usage.name.lower(), usage.role) in existing:
+                key = (normalise_name(usage.name), usage.role)
+                if key in existing:
                     continue
-                existing.add((usage.name.lower(), usage.role))
+                existing.add(key)
                 added.append(usage)
 
         if not added:
