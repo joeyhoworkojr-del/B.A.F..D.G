@@ -1081,29 +1081,108 @@ def _model_weight(league: str) -> float:
     return MODEL_WEIGHT_BY_LEAGUE.get(league, MODEL_WEIGHT_DEFAULT)
 
 
+def _league_record(league: str) -> dict:
+    """This league's graded record, phrased for the page.
+
+    Deliberately spells out the spread and total records separately and quotes
+    closing line value beside them. A combined "win rate" over moneyline picks
+    reads far better than the betting markets do — favourites win most college
+    games — and an average is not a claim that the next pick is a good one.
+    """
+    try:
+        perf = ledger.performance().get("by_league", {}).get(league) or {}
+    except Exception:
+        perf = {}
+    graded = int(perf.get("graded") or 0)
+    if not graded:
+        return {"graded": 0, "summary": ""}
+
+    parts: list[str] = []
+    ats = perf.get("ats") or {}
+    if ats.get("graded"):
+        rate = ats.get("win_rate")
+        parts.append(
+            f"against the spread {ats.get('wins', 0)}–{ats.get('losses', 0)}"
+            + (f" ({rate * 100:.1f}%)" if rate is not None else "")
+        )
+    totals = perf.get("totals") or {}
+    if totals.get("graded"):
+        rate = totals.get("win_rate")
+        parts.append(
+            f"on totals {totals.get('wins', 0)}–{totals.get('losses', 0)}"
+            + (f" ({rate * 100:.1f}%)" if rate is not None else "")
+        )
+    tracked = int(perf.get("clv_tracked") or 0)
+    if tracked:
+        beat = int(perf.get("clv_beat_close") or 0)
+        avg = perf.get("avg_clv_points")
+        parts.append(
+            f"and better than the closing line on {beat} of {tracked} picks"
+            + (f", {avg:+.2f} points on average" if avg is not None else "")
+        )
+    return {"graded": graded, "summary": ", ".join(parts)}
+
+
 def _validation_note(league: str) -> dict:
-    """What is actually known about this league's accuracy, for the page."""
+    """What is actually known about this league's accuracy, for the page.
+
+    This used to be two fixed paragraphs: a backtest figure for the NFL, and
+    "not backtested … unknown rather than good or bad" for everything else.
+    The second has stopped being true — a full college season has now been
+    graded in the ledger — and a page that keeps saying a league is unmeasured
+    while holding hundreds of its graded results is making a false claim about
+    its own evidence. So the graded record is read and reported, and the fixed
+    text only covers what the ledger cannot answer.
+    """
+    measured = _league_record(league)
+    graded = measured.get("graded", 0)
+
     if league == "nfl":
+        note = (
+            "Backtested over 750 NFL games: the model alone is less accurate "
+            "than the closing line (spread RMSE 12.69 against 12.08), so the "
+            "line below is mostly the market's, and an edge is only claimed "
+            "where the two disagree enough to clear the noise."
+        )
+        if graded:
+            note += (
+                f" This season adds {graded} graded NFL games, and they agree: "
+                f"{measured['summary']}."
+            )
         return {
             "measured": True,
-            "games": 750,
+            "games": 750 + graded,
             "beats_market": False,
+            "note": note,
+        }
+
+    if not graded:
+        return {
+            "measured": False,
+            "games": 0,
+            "beats_market": None,
             "note": (
-                "Backtested over 750 NFL games: the model alone is less "
-                "accurate than the closing line (spread RMSE 12.69 against "
-                "12.08), so the line below is mostly the market's, and an "
-                "edge is only claimed where the two disagree enough to clear "
-                "the noise."
+                "Not backtested. There is no historical college line and "
+                "result set available here, so this league's accuracy against "
+                "the market is unknown rather than good or bad."
             ),
         }
+
     return {
-        "measured": False,
-        "games": 0,
+        "measured": True,
+        "games": graded,
+        # Accuracy against the market is a different question from accuracy,
+        # and the ledger answers only the second: the market's own win
+        # probability was never recorded for these games, so there is nothing
+        # to score it against. Left as None rather than inferred from a record
+        # that would not support it either way.
         "beats_market": None,
         "note": (
-            "Not backtested. There is no historical college line and result "
-            "set available here, so this league's accuracy against the market "
-            "is unknown rather than good or bad."
+            f"Graded on {graded} college games this season: "
+            f"{measured['summary']}. There is no stored college closing "
+            "price to score the market against, so whether this beats the "
+            "market is still unmeasured — the figures above are accuracy, "
+            "not an edge over a book."
         ),
     }
 

@@ -170,3 +170,149 @@ def test_a_malformed_payload_yields_no_players_rather_than_raising():
 async def test_unknown_league_reports_not_ok():
     pool = await player_stats.fetch_player_pool("cricket", "1")
     assert pool.ok is False
+
+
+# ─── The scale of what ESPN actually publishes ───────────────────────────────
+#
+# Everything above this point was written against a `statistics` array carrying
+# `gamesPlayed`. ESPN does not serve that pregame. What it serves is the shape
+# below — season totals in `mainStat` and `summary`, no games count anywhere —
+# and against it this module published Josh Allen's 3,377 season passing yards
+# as a projection for one game. The fixture being kinder than the feed is why
+# nothing caught it, so these use the real shape, recorded from
+# `summary?event=401873142` on 22 December 2026.
+
+REAL_SHAPE = {
+    "header": {"competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"abbreviation": "DEN"},
+         "record": [{"type": "total", "summary": "11-3", "displayValue": "11-3"},
+                    {"type": "home", "summary": "6-0", "displayValue": "6-0"}]},
+        {"homeAway": "away", "team": {"abbreviation": "BUF"},
+         "record": [{"type": "total", "summary": "12-2", "displayValue": "12-2"}]},
+    ]}]},
+    "leaders": [{
+        "team": {"abbreviation": "BUF"},
+        "leaders": [
+            {"name": "passingYards", "leaders": [{
+                "athlete": {"id": "3918298", "displayName": "Josh Allen",
+                            "shortName": "J. Allen",
+                            "position": {"abbreviation": "QB"}},
+                "value": 3377.0,
+                "mainStat": {"value": "3,377", "label": "YDS"},
+                "summary": "267/416, 24 TD, 14 INT",
+            }]},
+            {"name": "rushingYards", "leaders": [{
+                "athlete": {"id": "4379399", "displayName": "James Cook III",
+                            "shortName": "J. Cook",
+                            "position": {"abbreviation": "RB"}},
+                "value": 1441.0,
+                "mainStat": {"value": "1,441", "label": "YDS"},
+                "summary": "290 CAR, 13 TD",
+            }]},
+            {"name": "receivingYards", "leaders": [{
+                "athlete": {"id": "4373678", "displayName": "Khalil Shakir",
+                            "shortName": "K. Shakir",
+                            "position": {"abbreviation": "WR"}},
+                "value": 860.0,
+                "mainStat": {"value": "860", "label": "YDS"},
+                "summary": "60 REC, 4 TD",
+            }]},
+        ],
+    }],
+}
+
+
+def test_a_season_total_is_not_published_as_a_single_game_projection():
+    """The bug itself: 3,377 passing yards is a season, not a Sunday."""
+    pool = parse_pool("nfl", "401873142", REAL_SHAPE)
+    passer_row = next(p for p in pool.players if p.role == "passer")
+    assert passer_row.pass_yards_pg == 241.21      # 3,377 over 14 games
+    assert passer_row.pass_yards_pg < 500, (
+        "a per-game passing figure in the hundreds of yards is a season total"
+    )
+
+
+def test_games_played_comes_from_the_team_record_when_the_player_has_none():
+    pool = parse_pool("nfl", "401873142", REAL_SHAPE)
+    assert {p.games_played for p in pool.players} == {14}     # 12-2
+
+
+def test_the_summary_string_fills_in_attempts_carries_and_touchdowns():
+    """
+    These were all None before, because nothing parsed `summary`. A prop on
+    pass attempts or an anytime touchdown has no input without them, so the
+    markets simply did not appear.
+    """
+    pool = parse_pool("nfl", "401873142", REAL_SHAPE)
+    by_role = {p.role: p for p in pool.players}
+    assert by_role["passer"].pass_attempts_pg == 29.71        # 416 over 14
+    assert by_role["passer"].pass_tds_pg == 1.71              # 24 over 14
+    assert by_role["rusher"].carries_pg == 20.71              # 290 over 14
+    assert by_role["rusher"].rush_tds_pg == 0.93              # 13 over 14
+    assert by_role["receiver"].receptions_pg == 4.29          # 60 over 14
+    assert by_role["receiver"].rec_tds_pg == 0.29             # 4 over 14
+
+
+def test_a_player_whose_games_cannot_be_established_is_dropped():
+    """
+    Silence beats a number that is sixteen times too large. Publishing the
+    undivided total is what the old fallback did, and no caller downstream can
+    tell a total from a rate once it has been handed one.
+    """
+    payload = {
+        "header": {"competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"abbreviation": "DEN"}},
+            {"homeAway": "away", "team": {"abbreviation": "BUF"}},
+        ]}]},
+        "leaders": REAL_SHAPE["leaders"],
+    }
+    pool = parse_pool("nfl", "401873142", payload)
+    assert pool.players == []
+    assert pool.ok is True          # a thin answer, not a broken one
+
+
+def test_an_unfinished_record_still_yields_a_games_count():
+    """A tie makes it "9-4-1"; the games played is still the sum."""
+    payload = {
+        "header": {"competitions": [{"competitors": [
+            {"homeAway": "away", "team": {"abbreviation": "BUF"},
+             "record": [{"type": "total", "summary": "9-4-1"}]},
+        ]}]},
+        "leaders": REAL_SHAPE["leaders"],
+    }
+    pool = parse_pool("nfl", "401873142", payload)
+    assert {p.games_played for p in pool.players} == {14}
+
+
+@pytest.mark.asyncio
+async def test_the_two_feeds_do_not_both_list_the_same_player():
+    """
+    ESPN spells him "James Cook III" and nflverse "James Cook". Compared as
+    written, both went on the board: two rushing props for one back, with
+    different numbers on each.
+    """
+    pool = parse_pool("nfl", "401873142", REAL_SHAPE)
+
+    class _Form:
+        player_id, player_name, position, team = "00-0037248", "James Cook", "RB", "BUF"
+        games, carries, rush_yards, rush_tds = 6, 21.9, 104.5, 0.9
+        receptions = targets = rec_yards = rec_tds = None
+        pass_attempts = pass_yards = pass_tds = None
+
+    class _Data:
+        ok, season = True, 2026
+
+    async def fake_load():
+        return _Data()
+
+    from src.ingest import nflverse
+    original_load, original_form = nflverse.load_season, nflverse.player_form
+    nflverse.load_season = fake_load
+    nflverse.player_form = lambda data, team, last_n: [_Form()] if team == "BUF" else []
+    try:
+        enriched = await player_stats.enrich_with_nflverse(pool)
+    finally:
+        nflverse.load_season, nflverse.player_form = original_load, original_form
+
+    rushers = [p.name for p in enriched.players if p.role == "rusher"]
+    assert rushers == ["James Cook III"], rushers
