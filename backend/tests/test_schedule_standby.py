@@ -7,11 +7,14 @@ every endpoint — news included — from the machine the API runs on, while the
 same URLs were served normally from elsewhere. Headers and query shapes are
 guesses at why that happened. A second source is not a guess.
 
-nflverse publishes the schedule with the closing spread, total and both
-moneylines, from a host with nothing to do with ESPN's edge, and carrying
-ESPN's own event ids so the rest of the product keeps working across the
-switch. What it cannot do is live: no clock, no in-game score. These pin both
-halves of that — that it takes over, and that it does not pretend to be live.
+nflverse publishes the schedule from a host with nothing to do with ESPN's
+edge, carrying ESPN's own event ids so the rest of the product keeps working
+across the switch. Two things it cannot do: live, and unplayed. There is no
+clock and no in-game score, and the betting columns are a record rather than a
+quote — filled in after a game is done, so upcoming fixtures arrive blank.
+These pin all of that: that it takes over, that it does not pretend to be
+live, and that it does not present a schedule with no prices on it as a board
+you could bet into.
 """
 from __future__ import annotations
 
@@ -210,3 +213,61 @@ async def test_a_working_feed_does_not_reach_for_the_standby():
 
     assert board.ok and len(board.games) == 1
     assert calls["n"] == 0, "the standby was consulted while ESPN was working"
+
+
+# ─── The shape the live file actually has for games not yet played ───────────
+
+# Recorded from raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv
+# on 2026-12-23: every one of the sixteen games in the week beginning 12-24 had
+# empty betting columns. ROWS above fills them in, which is why the standby
+# looked fully working in testing and arrived on production as a board of
+# games with no spread, total or moneyline on any of them. The fixture was
+# kinder than the feed.
+UNPRICED_ROWS = [
+    {"season": "2026", "gameday": "2026-12-24", "gametime": "20:15",
+     "away_team": "HOU", "home_team": "PHI", "away_score": "", "home_score": "",
+     "spread_line": "", "total_line": "",
+     "away_moneyline": "", "home_moneyline": "", "espn": "401873140"},
+    {"season": "2026", "gameday": "2026-12-25", "gametime": "13:00",
+     "away_team": "GB", "home_team": "CHI", "away_score": "", "home_score": "",
+     "spread_line": "", "total_line": "",
+     "away_moneyline": "", "home_moneyline": "", "espn": "401873141"},
+]
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_with_no_lines_says_so_rather_than_looking_priced():
+    """
+    The games are real and worth showing; the absence of a price is not a
+    detail to leave the page to discover. A board of blanks with a confident
+    source line underneath it is the failure this records.
+    """
+    async def unpriced():
+        return UNPRICED_ROWS, "ok"
+
+    nfl_schedule.reset_cache()
+    with patch.object(nfl_schedule, "_load_games", unpriced):
+        games, note = await nfl_schedule.fetch_window(date(2026, 12, 24),
+                                                      date(2026, 12, 26))
+
+    assert len(games) == 2, "the games themselves must still come through"
+    assert all(g.market_spread is None for g in games)
+    assert all(g.market_over_under is None for g in games)
+    assert "no betting lines" in note
+
+
+@pytest.mark.asyncio
+async def test_a_priced_window_is_not_labelled_unpriced():
+    """The note must distinguish the two, or it tells the page nothing."""
+    games, note = await nfl_schedule.fetch_window(date(2026, 12, 24),
+                                                  date(2026, 12, 26))
+
+    assert len(games) == 2
+    assert any(g.market_spread is not None for g in games)
+    assert "no betting lines" not in note
+
+
+def test_the_board_names_the_missing_lines_in_its_source_line():
+    # Whatever else it says, a reader must be able to see from the source line
+    # alone why there is nothing to bet into.
+    assert "no betting lines" in espn.STANDBY_SOURCE
