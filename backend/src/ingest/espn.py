@@ -475,7 +475,10 @@ async def _events_over(
 # What the board says it is showing when ESPN could not be read and the
 # standby answered instead. It names the source and the limitation in the same
 # breath, because a board with no clock on it must not look like a live one.
-STANDBY_SOURCE = "nflverse schedule — ESPN unreachable, no live clock"
+STANDBY_SOURCE = (
+    "nflverse schedule — ESPN unreachable, no live clock; "
+    "upcoming games carry no betting lines"
+)
 
 
 async def _standby_games(league: str, first: date, last: date) -> tuple[list, str]:

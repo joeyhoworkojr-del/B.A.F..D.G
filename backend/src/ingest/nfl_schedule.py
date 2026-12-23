@@ -8,7 +8,7 @@ the same URLs were served normally from elsewhere. Headers and query shapes are
 guesses at why. A second source is not a guess.
 
 nflverse publishes `games.csv` — every NFL game since 1999, with kickoff,
-teams, final scores, **and the closing spread, total and both moneylines**. Two
+teams, final scores, and the closing spread, total and both moneylines. Two
 things make it a drop-in rather than a parallel universe:
 
   * it carries ESPN's own event id in an `espn` column, so a game page, a chat
@@ -17,9 +17,20 @@ things make it a drop-in rather than a parallel universe:
     ESPN's edge, so the two fail independently.
 
 What it cannot do is live. There is no clock, no down and distance, no score
-until the file is next published, so a board built from this is a schedule
-with prices on it and must say so rather than present itself as live. It is
-NFL only: nflverse is the NFL, and college has no equivalent here.
+until the file is next published, so a board built from this must say so
+rather than present itself as live. It is NFL only: nflverse is the NFL, and
+college has no equivalent here.
+
+Nor can it price a game that has not been played. The betting columns are a
+record, not a quote: they are filled in once a game is done, so every upcoming
+fixture arrives with spread_line, total_line and both moneylines blank. This
+was measured on the live file, not assumed — all sixteen games of the week
+beginning 2026-12-24 came back empty. The practical consequence is that this
+source restores *which games exist*, and with them the projections, but not
+the fair-line-against-the-market comparison the product is built on. That
+needs a real odds feed: ODDS_API_KEY. `fetch_window` detects the empty case
+and says so in its note so the board can explain itself instead of rendering a
+column of blanks.
 """
 from __future__ import annotations
 
@@ -206,6 +217,19 @@ async def fetch_window(first: date, last: date) -> tuple[list, str]:
     if not rows:
         return [], note
     games = [g for g in (to_live_game(r) for r in games_between(rows, first, last)) if g]
+    # nflverse fills the betting columns in after a game is played: for games
+    # still to come they are present but empty. Measured on the live file —
+    # all sixteen games of the 2026-12-24 week carry spread_line='' and
+    # total_line=''. Say so in the note, because a board of games with no
+    # spread, total or moneyline is not a working board, and the page must be
+    # able to explain why rather than render sixteen blanks.
+    if games and not any(
+        g.market_spread is not None
+        or g.market_over_under is not None
+        or g.market_home_ml is not None
+        for g in games
+    ):
+        note = f"{note}; no betting lines (nflverse adds those after kickoff)"
     return games, note
 
 
@@ -219,9 +243,12 @@ def status() -> dict:
         "rows_cached": len(_cache[1]) if _cache else 0,
         "last_note": _last_note,
         "note": (
-            "Standby source for the NFL board: schedule, closing spread, total "
-            "and moneylines, carrying ESPN's event ids. Used when ESPN's "
-            "scoreboard cannot be read. Has no live clock or in-game score."
+            "Standby source for the NFL board: the schedule, carrying ESPN's "
+            "event ids. Used when ESPN's scoreboard cannot be read. Its spread, "
+            "total and moneyline columns are filled in after a game is played, "
+            "so upcoming games arrive with no lines and nothing to price an "
+            "edge against. Has no live clock or in-game score either. A live "
+            "price needs ODDS_API_KEY."
         ),
     }
 
