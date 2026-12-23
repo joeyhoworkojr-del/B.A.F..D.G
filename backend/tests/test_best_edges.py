@@ -124,10 +124,17 @@ def test_an_assumed_price_is_flagged_as_assumed():
     """
     ESPN publishes a spread with no price. Pricing it at -110 is reasonable;
     presenting that as a quote a book actually offered is not.
+
+    min_ev is below zero on purpose. What this test is about is the flag, not
+    whether this fixture's total happens to carry a positive edge: at the
+    default floor of 0.0 the total on this game sat about +0.03 from being
+    filtered out, so the row it asserts on could disappear on a change to the
+    model that has nothing to do with pricing. Asking for the row explicitly
+    keeps the test measuring the thing it names.
     """
     with board_of(nfl=[game(1, **BUF, spread=-3.5, total=46.5,
                             home_ml=-175, away_ml=150)]):
-        body = fetch()
+        body = fetch(min_ev=-1)
 
     by_market = {e["market"]: e for e in body["edges"]}
     assert by_market["spread"]["assumed_price"] is True
@@ -163,9 +170,12 @@ def test_filtering_by_league():
 
 
 def test_filtering_by_market():
+    # min_ev below zero for the same reason as above: this is about the market
+    # filter returning totals and nothing else, not about the sign of the edge
+    # on one fixture.
     with board_of(nfl=[game(1, **BUF, spread=-3.5, total=46.5,
                             home_ml=-175, away_ml=150)]):
-        assert {e["market"] for e in fetch(market="total")["edges"]} == {"total"}
+        assert {e["market"] for e in fetch(market="total", min_ev=-1)["edges"]} == {"total"}
 
 
 def test_filtering_by_minimum_expected_value():

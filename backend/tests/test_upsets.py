@@ -147,7 +147,14 @@ def test_a_game_on_both_feeds_is_only_one_leg():
     )
 
     async def both(league, *_a, **_k):
-        return Scoreboard(league=league, games=[same], fetched_at="now", ok=True)
+        # Only on the NFL feed. The two feeds this test is about are the
+        # scoreboard and the week ahead, not two leagues: handing the same
+        # game to every league in FOCUS_LEAGUES invents a fixture ESPN cannot
+        # serve — college and NFL come from different paths — and the scan
+        # then rightly offers it once per league, which looked like a dedupe
+        # failure but was the mock duplicating the game.
+        games = [same] if league == "nfl" else []
+        return Scoreboard(league=league, games=games, fetched_at="now", ok=True)
 
     async def no_markets(_league, *_a, **_k):
         return []
