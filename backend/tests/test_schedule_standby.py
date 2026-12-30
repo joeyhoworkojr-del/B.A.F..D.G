@@ -18,7 +18,7 @@ you could bet into.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import httpx
@@ -40,20 +40,34 @@ def _refused():
     return lambda **k: Refused()
 
 
+
+# Dates relative to today, not written down. The first version of this file
+# hardcoded the week of 2026-12-24; a week later those games were in the past,
+# every window query returned nothing, and two tests failed for reasons that
+# had nothing to do with the standby. A fixture that expires is a fixture that
+# will fail on a day nobody is looking at it.
+TOMORROW = date.today() + timedelta(days=1)
+DAY_AFTER = date.today() + timedelta(days=2)
+LAST_WEEK = date.today() - timedelta(days=7)
+
+
+def _d(day: date) -> str:
+    return day.isoformat()
+
 ROWS = [
     # Home favoured: nflverse writes +3.5, the book quotes CHI -3.5, and the
     # moneylines agree (CHI -184 is the favourite).
-    {"season": "2026", "gameday": "2026-12-25", "gametime": "13:00",
+    {"season": "2026", "gameday": _d(DAY_AFTER), "gametime": "13:00",
      "away_team": "GB", "home_team": "CHI", "away_score": "", "home_score": "",
      "spread_line": "3.5", "total_line": "48.5",
      "away_moneyline": "154", "home_moneyline": "-184", "espn": "401873141"},
     # Away favoured: nflverse writes -7, the book quotes HOU -7, HOU -362.
-    {"season": "2026", "gameday": "2026-12-24", "gametime": "20:15",
+    {"season": "2026", "gameday": _d(TOMORROW), "gametime": "20:15",
      "away_team": "HOU", "home_team": "PHI", "away_score": "", "home_score": "",
      "spread_line": "-7", "total_line": "36.5",
      "away_moneyline": "-362", "home_moneyline": "289", "espn": "401873140"},
     # Played.
-    {"season": "2026", "gameday": "2026-12-11", "gametime": "20:15",
+    {"season": "2026", "gameday": _d(LAST_WEEK), "gametime": "20:15",
      "away_team": "MIN", "home_team": "NE", "away_score": "10", "home_score": "9",
      "spread_line": "2.5", "total_line": "41.5",
      "away_moneyline": "120", "home_moneyline": "-142", "espn": "401873100"},
@@ -93,7 +107,7 @@ def test_the_spread_is_flipped_into_the_books_convention():
 
 def test_kickoff_is_read_as_eastern_and_published_as_utc():
     game = nfl_schedule.to_live_game(ROWS[0])        # 13:00 ET on 25 Dec
-    assert game.kickoff == "2026-12-25T18:00:00Z"
+    assert game.kickoff == f"{_d(DAY_AFTER)}T18:00:00Z"
 
 
 def test_espns_own_event_id_is_carried_across():
@@ -224,11 +238,11 @@ async def test_a_working_feed_does_not_reach_for_the_standby():
 # games with no spread, total or moneyline on any of them. The fixture was
 # kinder than the feed.
 UNPRICED_ROWS = [
-    {"season": "2026", "gameday": "2026-12-24", "gametime": "20:15",
+    {"season": "2026", "gameday": _d(TOMORROW), "gametime": "20:15",
      "away_team": "HOU", "home_team": "PHI", "away_score": "", "home_score": "",
      "spread_line": "", "total_line": "",
      "away_moneyline": "", "home_moneyline": "", "espn": "401873140"},
-    {"season": "2026", "gameday": "2026-12-25", "gametime": "13:00",
+    {"season": "2026", "gameday": _d(DAY_AFTER), "gametime": "13:00",
      "away_team": "GB", "home_team": "CHI", "away_score": "", "home_score": "",
      "spread_line": "", "total_line": "",
      "away_moneyline": "", "home_moneyline": "", "espn": "401873141"},
@@ -247,8 +261,7 @@ async def test_a_schedule_with_no_lines_says_so_rather_than_looking_priced():
 
     nfl_schedule.reset_cache()
     with patch.object(nfl_schedule, "_load_games", unpriced):
-        games, note = await nfl_schedule.fetch_window(date(2026, 12, 24),
-                                                      date(2026, 12, 26))
+        games, note = await nfl_schedule.fetch_window(TOMORROW, DAY_AFTER)
 
     assert len(games) == 2, "the games themselves must still come through"
     assert all(g.market_spread is None for g in games)
@@ -259,8 +272,7 @@ async def test_a_schedule_with_no_lines_says_so_rather_than_looking_priced():
 @pytest.mark.asyncio
 async def test_a_priced_window_is_not_labelled_unpriced():
     """The note must distinguish the two, or it tells the page nothing."""
-    games, note = await nfl_schedule.fetch_window(date(2026, 12, 24),
-                                                  date(2026, 12, 26))
+    games, note = await nfl_schedule.fetch_window(TOMORROW, DAY_AFTER)
 
     assert len(games) == 2
     assert any(g.market_spread is not None for g in games)

@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from src.ingest import espn
@@ -105,7 +107,14 @@ async def test_a_feed_we_can_no_longer_read_does_not_look_like_an_empty_week():
 
     assert board.games == []
     report = espn.fetch_report()["upcoming:ncaaf"]
-    assert report["events_returned"] == 12
+    # One request per calendar month the window touches, so the count is
+    # twelve per month rather than a flat twelve. Derived rather than written
+    # down: an eight-day window spans one month for most of the year and two
+    # across a month end, and this read 12 until the last day of December
+    # turned it into 24 — a failure about the calendar, not about the feed.
+    today = datetime.now(espn._ET).date()
+    months = len(espn._months_spanning(today, today + timedelta(days=8)))
+    assert report["events_returned"] == 12 * months
     assert report["games_parsed"] == 0
 
 

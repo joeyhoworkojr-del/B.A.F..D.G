@@ -26,7 +26,7 @@ from src.ingest.espn import (
     fetch_playbyplay,
     fetch_scoreboard,
 )
-from src.ingest import cfbd, espn, nfl_schedule, nflverse, prop_lines
+from src.ingest import cfbd, espn, nfl_schedule, nflverse, prop_lines, weather
 from src.predict import priors
 from src.track import ledger, store, win_history
 import asyncio
@@ -350,13 +350,11 @@ async def data_sources() -> dict:
             {**cfbd.status(), "used_for": "NCAAF SP+/PPA priors and player game logs"},
             {**prop_lines.status(),
              "used_for": "player prop lines and per-book prices"},
-            {
-                "provider": "Open-Meteo",
-                "requires_key": False,
-                "configured": True,
-                "leagues": ["nfl"],
-                "used_for": "stadium weather adjustments",
-            },
+            # Reported by the module itself, so a refused or rate-limited
+            # weather feed shows up here instead of being invisible. The
+            # hand-written entry this replaces carried no success or error
+            # field at all, which reads as healthy whatever is happening.
+            weather.status(),
         ],
         "model_priors": priors.status(),
         # Where state actually lives. This decides whether the API can run on

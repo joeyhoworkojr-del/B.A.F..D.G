@@ -125,6 +125,16 @@ class LiveGame:
     market_away_ml: Optional[float] = None
     market_details: str = ""                   # e.g. "KC -3.5"
     market_provider: str = ""                  # e.g. "ESPN BET"
+    # Where it is played. Bowl season is almost entirely neutral-site, and a
+    # neutral site makes the home team's stadium the wrong place to ask about
+    # the weather — the Rose Bowl is nobody's home ground. ESPN publishes all
+    # of this on the competition and it was being dropped on the floor.
+    venue_id: str = ""
+    venue_name: str = ""
+    venue_city: str = ""
+    venue_state: str = ""
+    venue_indoor: bool = False
+    neutral_site: bool = False
 
 
 @dataclass
@@ -183,6 +193,8 @@ def _own_yard_line(
 def _parse_event(league: str, ev: dict) -> Optional[LiveGame]:
     try:
         comp = ev["competitions"][0]
+        venue = comp.get("venue") or {}
+        venue_addr = venue.get("address") or {}
         status = ev.get("status", {})
         stype = status.get("type", {})
         home = away = None
@@ -283,6 +295,12 @@ def _parse_event(league: str, ev: dict) -> Optional[LiveGame]:
             market_away_ml=away_ml,
             market_details=details,
             market_provider=provider,
+            venue_id=str(venue.get("id") or ""),
+            venue_name=str(venue.get("fullName") or ""),
+            venue_city=str(venue_addr.get("city") or ""),
+            venue_state=str(venue_addr.get("state") or ""),
+            venue_indoor=bool(venue.get("indoor")),
+            neutral_site=bool(comp.get("neutralSite")),
         )
     except Exception:  # one malformed event must not sink the board
         return None

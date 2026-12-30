@@ -46,7 +46,12 @@ from src.ingest.espn import (
     _ET, LiveGame, fetch_scoreboard, fetch_upcoming, is_current,
 )
 from src.ingest.polymarket import fetch_league_markets, match_game
-from src.ingest.weather import WeatherReport, fetch_gridiron_weather, fetch_weather
+from src.ingest.weather import (
+    WeatherReport,
+    fetch_gridiron_weather,
+    fetch_weather,
+    forecast_for_venue,
+)
 from src.predict.adjustments import (
     Adjustment,
     mlb_lineup_adjustments,
@@ -342,8 +347,22 @@ async def _predict_gridiron(req: NFLPredictRequest, league: str) -> NFLPredictRe
     has_live_conditions = league in ("nfl", "cfl", "mlb")
     adjustments = []
     weather: Optional[WeatherReport] = None
-    if req.apply_weather and not req.neutral_site and has_live_conditions:
-        weather = await fetch_gridiron_weather(league, home_code)
+    if req.apply_weather:
+        # The venue first, because it is the only thing that answers for a
+        # neutral site or for college. Keying off the home team's stadium
+        # returns the weather over an empty ground a continent from the game,
+        # which is why bowls were excluded from weather altogether rather
+        # than answered wrongly. With a venue there is no need to exclude
+        # them: the Rose Bowl has a forecast like anywhere else.
+        if req.venue_id and req.kickoff:
+            weather = await forecast_for_venue(
+                req.venue_id, req.kickoff,
+                venue_name=req.venue_name, is_indoor=req.venue_indoor,
+            )
+        # Home stadium as the fallback, on the same terms as before: only
+        # where the home ground is actually the game's ground.
+        if weather is None and not req.neutral_site and has_live_conditions:
+            weather = await fetch_gridiron_weather(league, home_code)
         adjustments.extend(
             mlb_weather_adjustments(weather) if league == "mlb"
             else nfl_weather_adjustments(weather)
@@ -1558,6 +1577,11 @@ async def _slate_entry(
             home=home, away=away,
             spread_line=g.market_spread,
             total_line=g.market_over_under,
+            neutral_site=bool(getattr(g, "neutral_site", False)),
+            venue_id=getattr(g, "venue_id", "") or "",
+            venue_name=getattr(g, "venue_name", "") or "",
+            venue_indoor=bool(getattr(g, "venue_indoor", False)),
+            kickoff=g.kickoff or "",
         )
         pred = await _predict_gridiron(req, league)
         entry["mapped"] = True
