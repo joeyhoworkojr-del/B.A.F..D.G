@@ -242,3 +242,36 @@ async def test_the_home_stadium_path_records_a_rate_limit_as_a_failure():
         assert await weather.fetch_gridiron_weather("nfl", "BUF") is None
     assert weather.status()["last_success"] is False
     assert "limit" in weather.status()["last_error"].lower()
+
+
+# ─── The board has to show it, or nobody can see it ──────────────────────────
+
+@pytest.mark.asyncio
+async def test_the_board_carries_the_forecast_and_not_only_its_adjustments():
+    """
+    Mild weather produces no adjustment, so `conditions: []` says nothing
+    about whether the forecast was read. Production had sixteen games in that
+    state and the only way to tell the difference was a telemetry field on
+    another endpoint. The report belongs on the game.
+    """
+    from src.api.routes import predictions as pred_mod
+    from src.api.schemas import NFLPredictRequest
+
+    mild = weather.WeatherReport(
+        venue="Lambeau Field", temperature_c=4.0, temperature_f=39.2,
+        precipitation_prob=5, wind_speed_kmh=6.0, condition="Clear",
+        wmo_code=0,
+    )
+
+    async def stub(*a, **k):
+        return mild
+
+    with patch.object(pred_mod, "fetch_gridiron_weather", stub):
+        out = await pred_mod._predict_gridiron(
+            NFLPredictRequest(home="GB", away="HOU"), "nfl")
+
+    # No adjustment from calm, mild conditions — and yet the forecast is there.
+    assert out.conditions == [] or all(
+        "wind" not in c.label.lower() for c in out.conditions)
+    assert out.weather is not None
+    assert out.weather.condition == "Clear"
