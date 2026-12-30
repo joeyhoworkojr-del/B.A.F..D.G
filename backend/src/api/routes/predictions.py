@@ -1704,6 +1704,14 @@ async def _slate_entry(
             "home_cover_prob": pred.home_cover_prob,
             "total_line": pred.total_line,
             "conditions": [c.model_dump() for c in pred.conditions],
+            # The forecast itself, not only the adjustments it produced. These
+            # are different things and the board was carrying the second
+            # without the first: calm, mild weather makes no adjustment, so a
+            # game that had been checked and a game that had never been looked
+            # at both arrived as an empty list. A reader asking "what is it
+            # doing at kickoff" could not be answered, and neither could the
+            # question of whether the feed was working at all.
+            "weather": (pred.weather.model_dump() if pred.weather else None),
             "live": False,
             # Present only when the model actually disagrees with the market
             # about the winner, by more than a coin flip.
