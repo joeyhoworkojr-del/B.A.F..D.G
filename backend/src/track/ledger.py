@@ -486,6 +486,9 @@ _EMPTY_PERFORMANCE = {
     "profit_units": None, "roi_pct": None, "series": [],
     "ats": dict(_EMPTY_RECORD), "totals": dict(_EMPTY_RECORD),
     "avg_clv_points": None, "clv_tracked": 0, "clv_beat_close": 0,
+    # Empty rather than absent: a caller that reads this on the failure path
+    # must find the same shape it reads on the success path.
+    "by_league": {},
 }
 
 
@@ -552,7 +555,28 @@ def performance() -> dict:
     totals = _record_of([r for r in (_total_result(x) for x in rows) if r])
     clvs = [c for c in (clv_points(x) for x in rows) if c is not None]
 
+    # ── The same records, per league ──
+    # One blended figure cannot answer "is the college model doing better than
+    # the NFL one", and that is the question the weighting rests on. These are
+    # the market-facing measures: whether the side we took covered the line we
+    # took it at, and whether the line then moved our way. The model's own
+    # accuracy is scored separately, in accuracy_summary().
+    by_league: dict[str, dict] = {}
+    for league in sorted({(r.get("league") or "unknown") for r in rows}):
+        subset = [r for r in rows if (r.get("league") or "unknown") == league]
+        league_clvs = [c for c in (clv_points(x) for x in subset) if c is not None]
+        by_league[league] = {
+            "graded": len(subset),
+            "ats": _record_of([r for r in (_ats_result(x) for x in subset) if r]),
+            "totals": _record_of([r for r in (_total_result(x) for x in subset) if r]),
+            "avg_clv_points": (round(sum(league_clvs) / len(league_clvs), 2)
+                               if league_clvs else None),
+            "clv_tracked": len(league_clvs),
+            "clv_beat_close": sum(1 for c in league_clvs if c > 0),
+        }
+
     return {
+        "by_league": by_league,
         # Rows that could be settled, not rows on file — a win rate divided by
         # a denominator that includes unsettleable rows is understated.
         "total_picks": usable,
