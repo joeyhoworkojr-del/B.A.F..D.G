@@ -343,6 +343,12 @@ async def data_sources() -> dict:
                 # could not read the feed are different failures, and only this
                 # tells them apart from outside the machine.
                 "last_fetch": espn.fetch_report(),
+                # Which hostname answered and which refused. ESPN serves the
+                # same API from more than one host; this says plainly whether
+                # the refusal follows the caller everywhere or only hits one
+                # of them, which is the question a header guess could not
+                # answer.
+                "hosts": espn.host_report(),
             },
             {**nflverse.status(), "used_for": "NFL team EPA priors and player form"},
             {**nfl_schedule.status(),

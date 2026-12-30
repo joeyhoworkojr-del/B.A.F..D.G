@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
-from .espn import ESPN_BASE, LEAGUE_PATHS, espn_client
+from .espn import LEAGUE_PATHS, _espn_get, espn_client
 
 log = logging.getLogger(__name__)
 
@@ -144,8 +144,7 @@ async def fetch_news(league: str, limit: int = 30) -> NewsFeed:
 
     try:
         async with espn_client(timeout=8.0) as client:
-            resp = await client.get(f"{ESPN_BASE}/{path}/news", params={"limit": 50})
-            resp.raise_for_status()
+            resp = await _espn_get(client, f"{path}/news", {"limit": 50})
             data = resp.json()
         items = [i for i in (_parse_article(league, a) for a in data.get("articles", []) or []) if i]
         items.sort(key=lambda i: i.published, reverse=True)
