@@ -177,6 +177,13 @@ class NFLPredictRequest(BaseModel):
     home: str = Field(..., description="Home team code, e.g. 'KC'")
     away: str = Field(..., description="Away team code, e.g. 'SF'")
     neutral_site: bool = False
+    # Where and when, so weather can be the forecast at this venue at kickoff
+    # rather than the conditions over the home team's stadium right now. A
+    # bowl game is neither at that stadium nor at that time.
+    venue_id: str = ""
+    venue_name: str = ""
+    venue_indoor: bool = False
+    kickoff: str = ""
     # Market lines
     spread_line: Optional[float] = Field(
         default=None, description="Quoted spread, betting convention (home -3.5 → -3.5)",

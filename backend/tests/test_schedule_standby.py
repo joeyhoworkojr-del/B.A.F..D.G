@@ -7,15 +7,18 @@ every endpoint — news included — from the machine the API runs on, while the
 same URLs were served normally from elsewhere. Headers and query shapes are
 guesses at why that happened. A second source is not a guess.
 
-nflverse publishes the schedule with the closing spread, total and both
-moneylines, from a host with nothing to do with ESPN's edge, and carrying
-ESPN's own event ids so the rest of the product keeps working across the
-switch. What it cannot do is live: no clock, no in-game score. These pin both
-halves of that — that it takes over, and that it does not pretend to be live.
+nflverse publishes the schedule from a host with nothing to do with ESPN's
+edge, carrying ESPN's own event ids so the rest of the product keeps working
+across the switch. Two things it cannot do: live, and unplayed. There is no
+clock and no in-game score, and the betting columns are a record rather than a
+quote — filled in after a game is done, so upcoming fixtures arrive blank.
+These pin all of that: that it takes over, that it does not pretend to be
+live, and that it does not present a schedule with no prices on it as a board
+you could bet into.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import httpx
@@ -37,20 +40,34 @@ def _refused():
     return lambda **k: Refused()
 
 
+
+# Dates relative to today, not written down. The first version of this file
+# hardcoded the week of 2026-12-24; a week later those games were in the past,
+# every window query returned nothing, and two tests failed for reasons that
+# had nothing to do with the standby. A fixture that expires is a fixture that
+# will fail on a day nobody is looking at it.
+TOMORROW = date.today() + timedelta(days=1)
+DAY_AFTER = date.today() + timedelta(days=2)
+LAST_WEEK = date.today() - timedelta(days=7)
+
+
+def _d(day: date) -> str:
+    return day.isoformat()
+
 ROWS = [
     # Home favoured: nflverse writes +3.5, the book quotes CHI -3.5, and the
     # moneylines agree (CHI -184 is the favourite).
-    {"season": "2026", "gameday": "2026-12-25", "gametime": "13:00",
+    {"season": "2026", "gameday": _d(DAY_AFTER), "gametime": "13:00",
      "away_team": "GB", "home_team": "CHI", "away_score": "", "home_score": "",
      "spread_line": "3.5", "total_line": "48.5",
      "away_moneyline": "154", "home_moneyline": "-184", "espn": "401873141"},
     # Away favoured: nflverse writes -7, the book quotes HOU -7, HOU -362.
-    {"season": "2026", "gameday": "2026-12-24", "gametime": "20:15",
+    {"season": "2026", "gameday": _d(TOMORROW), "gametime": "20:15",
      "away_team": "HOU", "home_team": "PHI", "away_score": "", "home_score": "",
      "spread_line": "-7", "total_line": "36.5",
      "away_moneyline": "-362", "home_moneyline": "289", "espn": "401873140"},
     # Played.
-    {"season": "2026", "gameday": "2026-12-11", "gametime": "20:15",
+    {"season": "2026", "gameday": _d(LAST_WEEK), "gametime": "20:15",
      "away_team": "MIN", "home_team": "NE", "away_score": "10", "home_score": "9",
      "spread_line": "2.5", "total_line": "41.5",
      "away_moneyline": "120", "home_moneyline": "-142", "espn": "401873100"},
@@ -90,7 +107,7 @@ def test_the_spread_is_flipped_into_the_books_convention():
 
 def test_kickoff_is_read_as_eastern_and_published_as_utc():
     game = nfl_schedule.to_live_game(ROWS[0])        # 13:00 ET on 25 Dec
-    assert game.kickoff == "2026-12-25T18:00:00Z"
+    assert game.kickoff == f"{_d(DAY_AFTER)}T18:00:00Z"
 
 
 def test_espns_own_event_id_is_carried_across():
@@ -210,3 +227,59 @@ async def test_a_working_feed_does_not_reach_for_the_standby():
 
     assert board.ok and len(board.games) == 1
     assert calls["n"] == 0, "the standby was consulted while ESPN was working"
+
+
+# ─── The shape the live file actually has for games not yet played ───────────
+
+# Recorded from raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv
+# on 2026-12-23: every one of the sixteen games in the week beginning 12-24 had
+# empty betting columns. ROWS above fills them in, which is why the standby
+# looked fully working in testing and arrived on production as a board of
+# games with no spread, total or moneyline on any of them. The fixture was
+# kinder than the feed.
+UNPRICED_ROWS = [
+    {"season": "2026", "gameday": _d(TOMORROW), "gametime": "20:15",
+     "away_team": "HOU", "home_team": "PHI", "away_score": "", "home_score": "",
+     "spread_line": "", "total_line": "",
+     "away_moneyline": "", "home_moneyline": "", "espn": "401873140"},
+    {"season": "2026", "gameday": _d(DAY_AFTER), "gametime": "13:00",
+     "away_team": "GB", "home_team": "CHI", "away_score": "", "home_score": "",
+     "spread_line": "", "total_line": "",
+     "away_moneyline": "", "home_moneyline": "", "espn": "401873141"},
+]
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_with_no_lines_says_so_rather_than_looking_priced():
+    """
+    The games are real and worth showing; the absence of a price is not a
+    detail to leave the page to discover. A board of blanks with a confident
+    source line underneath it is the failure this records.
+    """
+    async def unpriced():
+        return UNPRICED_ROWS, "ok"
+
+    nfl_schedule.reset_cache()
+    with patch.object(nfl_schedule, "_load_games", unpriced):
+        games, note = await nfl_schedule.fetch_window(TOMORROW, DAY_AFTER)
+
+    assert len(games) == 2, "the games themselves must still come through"
+    assert all(g.market_spread is None for g in games)
+    assert all(g.market_over_under is None for g in games)
+    assert "no betting lines" in note
+
+
+@pytest.mark.asyncio
+async def test_a_priced_window_is_not_labelled_unpriced():
+    """The note must distinguish the two, or it tells the page nothing."""
+    games, note = await nfl_schedule.fetch_window(TOMORROW, DAY_AFTER)
+
+    assert len(games) == 2
+    assert any(g.market_spread is not None for g in games)
+    assert "no betting lines" not in note
+
+
+def test_the_board_names_the_missing_lines_in_its_source_line():
+    # Whatever else it says, a reader must be able to see from the source line
+    # alone why there is nothing to bet into.
+    assert "no betting lines" in espn.STANDBY_SOURCE
