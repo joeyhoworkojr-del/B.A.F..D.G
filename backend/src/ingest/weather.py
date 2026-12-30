@@ -217,6 +217,10 @@ async def fetch_weather_at(
             resp.raise_for_status()
             data = resp.json()
 
+        # 200 with an error body is how this feed reports a rate limit.
+        if data.get("error"):
+            raise RuntimeError(str(data.get("reason") or "feed refused the request"))
+
         current = data["current"]
         temp_c = float(current["temperature_2m"])
         precip = int(current.get("precipitation_probability", 0) or 0)
@@ -234,9 +238,16 @@ async def fetch_weather_at(
             is_indoor=is_indoor,
         )
         _weather_cache[(lat, lon)] = (now, report)
+        _record_forecast(True, venue or f"{lat},{lon}")
         return report
     except Exception as exc:  # weather is an enhancement — never break predictions
         log.error("Weather fetch failed for %r: %s", venue, exc)
+        # Recorded for the same reason the forecast path records: this call
+        # returning None is how a board ends up with no weather on any game,
+        # and without a line here that is indistinguishable from a board that
+        # was never asked. Production showed exactly that — sixteen games,
+        # weather null on every one, and nothing anywhere saying why.
+        _record_forecast(False, venue or f"{lat},{lon}", f"{type(exc).__name__}: {exc}"[:160])
         return None
 
 

@@ -209,3 +209,36 @@ def test_every_bowl_venue_in_the_table_has_a_plausible_fix():
         # Every venue in this table is in North America or the Caribbean.
         assert 15 <= lat <= 65, f"{vid} latitude looks wrong"
         assert -170 <= lon <= -60, f"{vid} longitude looks wrong"
+
+
+# ─── The older path reports itself too ───────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_the_home_stadium_path_records_its_failures():
+    """
+    NFL games fall back to the home-stadium lookup, which had no telemetry at
+    all. Production ran it on sixteen games, got None on every one, and said
+    nothing — the board simply had no weather and no reason given.
+    """
+    class Boom:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k):
+            raise RuntimeError("connection refused")
+
+    weather._weather_cache.clear()
+    with patch.object(weather.httpx, "AsyncClient", lambda **k: Boom()):
+        assert await weather.fetch_gridiron_weather("nfl", "BUF") is None
+
+    status = weather.status()
+    assert status["last_success"] is False
+    assert "connection refused" in status["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_the_home_stadium_path_records_a_rate_limit_as_a_failure():
+    weather._weather_cache.clear()
+    with _feed({"error": True, "reason": "Daily API request limit exceeded."}):
+        assert await weather.fetch_gridiron_weather("nfl", "BUF") is None
+    assert weather.status()["last_success"] is False
+    assert "limit" in weather.status()["last_error"].lower()
