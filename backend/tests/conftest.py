@@ -36,6 +36,9 @@ def _clear_live_caches():
     # the week-ahead board do not each fetch it. A test supplying its own feed
     # must not be answered out of the previous test's.
     espn._month_requests.clear()
+    # Which ESPN host is preferred is sticky by design; a test that
+    # refuses one must not leave the next test starting on the other.
+    espn.reset_hosts()
     nfl_schedule.reset_cache()
     polymarket._cache.clear()
     # Board and slate responses are cached for a few seconds in production.
@@ -49,5 +52,6 @@ def _clear_live_caches():
     espn._cache.clear()
     espn._upcoming_cache.clear()
     espn._month_requests.clear()
+    espn.reset_hosts()
     polymarket._cache.clear()
     response_cache.clear()

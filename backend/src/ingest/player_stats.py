@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
-from .espn import ESPN_BASE, LEAGUE_PATHS, espn_client
+from .espn import LEAGUE_PATHS, _espn_get, espn_client
 
 log = logging.getLogger(__name__)
 
@@ -403,8 +403,7 @@ async def fetch_player_pool(league: str, event_id: str) -> PlayerPool:
 
     try:
         async with espn_client(timeout=8.0) as client:
-            resp = await client.get(f"{ESPN_BASE}/{path}/summary", params={"event": event_id})
-            resp.raise_for_status()
+            resp = await _espn_get(client, f"{path}/summary", {"event": event_id})
             pool = parse_pool(league, event_id, resp.json())
         pool.fetched_at = now_iso
         if pool.ok:

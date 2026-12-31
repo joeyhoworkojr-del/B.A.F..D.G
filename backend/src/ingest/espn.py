@@ -26,7 +26,75 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports"
+# ESPN serves this same API, on the same paths and with the same payload, from
+# more than one hostname. That matters because what is wrong here is not the
+# path or the query: the API host has been refused with a flat 403 on every
+# college endpoint for over a week while the identical URLs answer normally
+# from elsewhere, which is a block on the caller rather than the request.
+# Browser headers were a guess at why and did not help. A different hostname
+# is not a guess about the reason — it is different infrastructure, and either
+# it answers or it does not. Each attempt is recorded either way, so one
+# deploy settles it instead of another round of reasoning.
+ESPN_BASES: tuple[str, ...] = (
+    "https://site.api.espn.com/apis/site/v2/sports",
+    "https://site.web.api.espn.com/apis/site/v2/sports",
+)
+# The first host, kept under the old name for callers that build their own URL.
+ESPN_BASE = ESPN_BASES[0]
+
+# Once a host answers, prefer it: retrying a refused host on every request is
+# how the request volume got high enough to be worth refusing in the first
+# place. Reset to the front whenever the preferred host fails.
+_preferred_base = 0
+# host → what it last did, for the data-sources page.
+_host_report: dict[str, dict] = {}
+
+
+def _host_of(base: str) -> str:
+    return base.split("/")[2] if "//" in base else base
+
+
+def host_report() -> dict[str, dict]:
+    """What each ESPN hostname last did, newest attempt per host."""
+    return dict(_host_report)
+
+
+def reset_hosts() -> None:
+    global _preferred_base
+    _preferred_base = 0
+    _host_report.clear()
+
+
+async def _espn_get(client, suffix: str, params: dict):
+    """
+    GET an ESPN path, trying each known host until one answers.
+
+    Raises the last failure if none do, so the caller's existing fallbacks
+    (other query shapes, then the standby source) behave exactly as before.
+    """
+    global _preferred_base
+    order = list(range(len(ESPN_BASES)))
+    order.sort(key=lambda i: 0 if i == _preferred_base else 1)
+
+    last_exc: Optional[Exception] = None
+    for i in order:
+        base = ESPN_BASES[i]
+        host = _host_of(base)
+        try:
+            resp = await client.get(f"{base}/{suffix}", params=params)
+            resp.raise_for_status()
+            _host_report[host] = {"ok": True, "error": "",
+                                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            _preferred_base = i
+            return resp
+        except Exception as exc:
+            last_exc = exc
+            _host_report[host] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:140],
+                                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            if i == _preferred_base:
+                _preferred_base = 0
+    assert last_exc is not None
+    raise last_exc
 
 # ESPN's site API needs no key, which also means there is nothing identifying
 # us to it but these headers. It began refusing this service outright in
@@ -377,8 +445,7 @@ async def _scoreboard_events(client, path: str, league: str, dates: str) -> list
     params = dict(LEAGUE_PARAMS.get(league, {}))
     if dates:
         params["dates"] = dates
-    resp = await client.get(f"{ESPN_BASE}/{path}/scoreboard", params=params)
-    resp.raise_for_status()
+    resp = await _espn_get(client, f"{path}/scoreboard", params)
     events = resp.json().get("events", []) or []
     if dates:
         _month_requests[key] = (time.monotonic(), events)
@@ -773,10 +840,7 @@ async def fetch_playbyplay(league: str, event_id: str, limit: int = 40) -> GameF
                         plays=cached[1][:limit], fetched_at=now_iso)
     try:
         async with espn_client(timeout=8.0) as client:
-            resp = await client.get(
-                f"{ESPN_BASE}/{path}/summary", params={"event": event_id},
-            )
-            resp.raise_for_status()
+            resp = await _espn_get(client, f"{path}/summary", {"event": event_id})
             plays = _parse_plays(resp.json())
         _feed_cache[key] = (time.monotonic(), plays)
         return GameFeed(league=league, event_id=event_id,
